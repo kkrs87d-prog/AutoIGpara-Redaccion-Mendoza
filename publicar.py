@@ -14,7 +14,8 @@ IG_TOKEN = os.environ.get("IG_TOKEN", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "usuario/repo")
 BRANCH = os.environ.get("GITHUB_REF_NAME", "main")
 MAX_POR_EJECUCION = int(os.environ.get("MAX_POR_EJECUCION", "3"))
-GRAPH = "https://graph.facebook.com/v21.0"
+IG_HOST = os.environ.get("IG_HOST", "graph.facebook.com")
+GRAPH = f"https://{IG_HOST}/v26.0"
 ESTADO = "publicadas.json"
 CARPETA = "imagenes"
 DIAS_A_GUARDAR = 3
@@ -75,11 +76,25 @@ def subir(mensaje):
 
 # ---------- imágenes ----------
 def descargar(url, ruta):
-    r = requests.get(url, headers=UA, timeout=30)
-    r.raise_for_status()
-    with open(ruta, "wb") as f:
-        f.write(r.content)
-    Image.open(ruta).verify()
+    """Baja la foto probando encabezados de navegador, con y sin Referer."""
+    origen = "/".join(url.split("/")[:3]) + "/"
+    base = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    ultimo = None
+    for extra in ({"Referer": origen}, {}):
+        try:
+            r = requests.get(url, headers={**base, **extra}, timeout=30)
+            r.raise_for_status()
+            with open(ruta, "wb") as f:
+                f.write(r.content)
+            Image.open(ruta).verify()
+            return
+        except Exception as e:
+            ultimo = e
+    raise ultimo
 
 
 def limpiar_viejas():
@@ -99,9 +114,16 @@ def generar_placa(nota):
     h = hashlib.md5(nota["guid"].encode()).hexdigest()[:10]
     nombre = f"{datetime.now():%Y%m%d-%H%M%S}-{h}.jpg"
     tmp = f"/tmp/foto-{h}"
-    descargar(nota["imagen"], tmp)
-    render_post(nota["titulo"], nota["categoria"] or "Noticias", tmp,
-                os.path.join(CARPETA, nombre))
+    foto = None
+    if nota["imagen"]:
+        try:
+            descargar(nota["imagen"], tmp)
+            foto = tmp
+        except Exception as e:
+            print("No se pudo bajar la foto de", nota["titulo"], "->", e,
+                  "- se usa la placa con el logo")
+    render_post(nota["titulo"], nota["categoria"] or "Noticias", foto,
+                os.path.join(CARPETA, nombre), sin_foto="marca")
     return nombre
 
 
@@ -146,8 +168,24 @@ def publicar_ig(url, caption):
         "creation_id": c, "access_token": IG_TOKEN}))["id"]
 
 
+def renovar_token():
+    """Una vez por día extiende la vida del token (no imprime el token en el log)."""
+    if datetime.utcnow().hour != 3 or IG_HOST != "graph.instagram.com":
+        return
+    try:
+        r = requests.get("https://graph.instagram.com/refresh_access_token", timeout=30,
+                         params={"grant_type": "ig_refresh_token", "access_token": IG_TOKEN})
+        print("Renovación del token: código", r.status_code, "- vence en (s):",
+              r.json().get("expires_in"))
+    except Exception as e:
+        print("No se pudo renovar el token:", e)
+
+
 # ---------- principal ----------
 def main():
+    if not IG_USER_ID or not IG_TOKEN:
+        raise SystemExit("Faltan los secretos IG_USER_ID e IG_TOKEN en el repositorio.")
+    renovar_token()
     notas = leer_feed()
     vistas, primera_vez = cargar_estado()
     guids_feed = [n["guid"] for n in notas]
@@ -166,10 +204,6 @@ def main():
     limpiar_viejas()
     listas = []
     for n in reversed(nuevas):  # de la más vieja a la más nueva
-        if not n["imagen"]:
-            print("Sin imagen, se omite:", n["titulo"])
-            vistas.append(n["guid"])
-            continue
         try:
             listas.append((n, generar_placa(n)))
         except Exception as e:

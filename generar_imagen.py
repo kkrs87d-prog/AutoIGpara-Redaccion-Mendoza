@@ -46,6 +46,17 @@ def foto_placeholder(size):
     return im
 
 
+def foto_marca(size, logo="logo.png"):
+    """Panel con el logo, para las notas cuya foto no se pudo descargar."""
+    w, h = size
+    im = Image.new("RGB", size, BG)
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, w - 1, h - 1), outline=INK, width=2)
+    lg = logo_recortado(logo, 230)
+    im.paste(lg, ((w - lg.width) // 2, (h - lg.height) // 2))
+    return im
+
+
 def partir_lineas(draw, texto, font, ancho_max):
     palabras, lineas, actual = texto.split(), [], ""
     for p in palabras:
@@ -74,7 +85,7 @@ def ajustar_titulo(draw, titulo, ancho, alto):
     return font, lineas, paso
 
 
-def render_post(titulo, categoria, foto=None, salida="post.png", logo="logo.png"):
+def render_post(titulo, categoria, foto=None, salida="post.png", logo="logo.png", sin_foto="placeholder"):
     titulo = titulo.strip()
     titulo = titulo[0].upper() + titulo[1:]
     img = Image.new("RGB", (W, H), BG)
@@ -82,7 +93,12 @@ def render_post(titulo, categoria, foto=None, salida="post.png", logo="logo.png"
 
     # foto
     foto_h = 640
-    f = Image.open(foto).convert("RGB") if foto else foto_placeholder((W - 2 * M, foto_h))
+    if foto:
+        f = Image.open(foto).convert("RGB")
+    elif sin_foto == "marca":
+        f = foto_marca((W - 2 * M, foto_h), logo)
+    else:
+        f = foto_placeholder((W - 2 * M, foto_h))
     img.paste(foto_cover(f, (W - 2 * M, foto_h)), (M, M))
 
     # categoría
