@@ -25,7 +25,7 @@ ESTADO = "publicadas.json"
 REGISTRO = "publicaciones.json"
 CARPETA = "imagenes"
 DIAS_A_GUARDAR = 3
-UA = {"User-Agent": "Mozilla/5.0 (compatible; RedaccionMendozaBot/1.0)"}
+UA = {"User-Agent": "Mozilla/5.0 (compatible; RedaccionMendozaBot/1.0)"} 
 NS = {"c": "http://purl.org/rss/1.0/modules/content/"}
 
 
