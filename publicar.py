@@ -1,22 +1,28 @@
 """Lee el feed de Redacción Mendoza, genera una placa por nota nueva y la publica en Instagram."""
-import os, re, json, time, hashlib, subprocess
+import os, re, json, time, html, hashlib, subprocess
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 import requests
 from PIL import Image
 
 from generar_imagen import render_post
 
+# ---------- configuración (se puede cambiar con variables en el workflow) ----------
 FEED = os.environ.get("FEED_URL", "https://redaccionmendoza.com.ar/feed.xml")
 IG_USER_ID = os.environ.get("IG_USER_ID", "")
 IG_TOKEN = os.environ.get("IG_TOKEN", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "usuario/repo")
 BRANCH = os.environ.get("GITHUB_REF_NAME", "main")
-MAX_POR_EJECUCION = int(os.environ.get("MAX_POR_EJECUCION", "3"))
+MAX_POR_EJECUCION = int(os.environ.get("MAX_POR_EJECUCION", "4"))   # notas por corrida
+MAX_POR_DIA = int(os.environ.get("MAX_POR_DIA", "95"))              # Instagram permite 100 por 24 h
+HORAS_MAX_ANTIGUEDAD = int(os.environ.get("HORAS_MAX_ANTIGUEDAD", "24"))
+LIMITE_TEXTO = int(os.environ.get("LIMITE_TEXTO", "1800"))          # caracteres de la nota en el epígrafe
 IG_HOST = os.environ.get("IG_HOST", "graph.facebook.com")
 GRAPH = f"https://{IG_HOST}/v26.0"
 ESTADO = "publicadas.json"
+REGISTRO = "publicaciones.json"
 CARPETA = "imagenes"
 DIAS_A_GUARDAR = 3
 UA = {"User-Agent": "Mozilla/5.0 (compatible; RedaccionMendozaBot/1.0)"}
@@ -24,6 +30,14 @@ NS = {"c": "http://purl.org/rss/1.0/modules/content/"}
 
 
 # ---------- feed ----------
+def parsear_fecha(txt):
+    try:
+        d = parsedate_to_datetime(txt)
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
 def leer_feed():
     r = requests.get(FEED, headers=UA, timeout=30)
     r.raise_for_status()
@@ -31,6 +45,7 @@ def leer_feed():
     notas = []
     for it in root.iter("item"):
         contenido = it.findtext("c:encoded", default="", namespaces=NS)
+        descripcion = it.findtext("description") or ""
         enc = it.find("enclosure")
         img = enc.get("url") if enc is not None else None
         if not img:
@@ -40,9 +55,82 @@ def leer_feed():
             "titulo": (it.findtext("title") or "").strip(),
             "categoria": (it.findtext("category") or "").strip(),
             "guid": (it.findtext("guid") or it.findtext("link") or "").strip(),
+            "fecha": parsear_fecha(it.findtext("pubDate") or ""),
             "imagen": img,
+            "parrafos": extraer_parrafos(contenido, descripcion),
         })
     return notas  # la más nueva primero
+
+
+# ---------- texto de la nota ----------
+RE_FECHA = re.compile(r"^(Por .{3,60}?\s+)?\d{1,2} de \w+( de)? \d{4}\s*[–—-]\s*\d{1,2}[:.]\d{2}$")
+RE_DATELINE = re.compile(r"^[^,.]{2,30}, \d{1,2} (?:de )?\w+ \(NA(?:-Xinhua)?\)\s*[-–—]+\s*")
+
+
+def extraer_parrafos(contenido_html, descripcion=""):
+    """Devuelve los párrafos de texto limpio de la nota (sin fechas, pies de foto ni avisos)."""
+    parrafos = []
+    saltar_pie = False
+    for crudo in re.findall(r"<p[^>]*>(.*?)</p>", contenido_html, flags=re.S | re.I):
+        t = re.sub(r"<br\s*/?>", "\n", crudo, flags=re.I)
+        t = re.sub(r"<[^>]+>", "", t)
+        t = html.unescape(t)
+        t = re.sub(r"[ \t\u00a0]+", " ", t).strip()
+        t = RE_DATELINE.sub("", t)
+        if "<img" in crudo.lower() and len(t) < 200:   # foto (con su pie en el mismo párrafo)
+            saltar_pie = True
+            continue
+        if saltar_pie:                                 # pie de foto en el párrafo siguiente
+            saltar_pie = False
+            if len(t) < 110:
+                continue
+        if len(t) < 40:                                   # pies de foto, firmas, subtítulos sueltos
+            continue
+        if RE_FECHA.match(t):                             # "12 de diciembre 2026 – 14:01"
+            continue
+        if "exclusivo para suscriptores" in t.lower():
+            continue
+        if t.startswith("Agencia NA"):
+            continue
+        if t.upper() == t:                                # líneas TODO EN MAYÚSCULAS
+            continue
+        parrafos.append(t)
+    if not parrafos and descripcion:
+        d = html.unescape(re.sub(r"<[^>]+>", "", descripcion)).strip()
+        if d:
+            parrafos.append(d)
+    return parrafos
+
+
+def armar_cuerpo(parrafos, limite):
+    salida, total = [], 0
+    for p in parrafos:
+        extra = len(p) + (2 if salida else 0)
+        if total + extra <= limite:
+            salida.append(p)
+            total += extra
+        else:
+            if not salida:  # el primer párrafo solo ya supera el límite: se corta en una palabra
+                corte = p[:limite].rsplit(" ", 1)[0].rstrip(" ,.;:") + "…"
+                salida.append(corte)
+            break
+    return "\n\n".join(salida)
+
+
+def armar_caption(nota):
+    titulo = nota["titulo"].strip()
+    titulo = titulo[:1].upper() + titulo[1:]
+    tag = re.sub(r"\W", "", nota["categoria"])
+    pie = "La nota completa en RedaccionMendoza.com.ar (link en la bio)"
+    hashtags = "#Mendoza #Noticias #RedaccionMendoza" + (f" #{tag}" if tag else "")
+    resto = f"{titulo}\n\n\n\n{pie}\n\n{hashtags}"
+    limite = min(LIMITE_TEXTO, 2200 - len(resto))   # Instagram admite hasta 2200 caracteres
+    cuerpo = armar_cuerpo(nota.get("parrafos", []), limite)
+    partes = [titulo]
+    if cuerpo:
+        partes.append(cuerpo)
+    partes += [pie, hashtags]
+    return "\n\n".join(partes)
 
 
 # ---------- estado ----------
@@ -56,6 +144,22 @@ def cargar_estado():
 def guardar_estado(vistas):
     with open(ESTADO, "w", encoding="utf-8") as f:
         json.dump(vistas[-500:], f, ensure_ascii=False, indent=1)
+
+
+def cargar_registro():
+    """Marcas de tiempo de las publicaciones de las últimas 24 horas."""
+    try:
+        with open(REGISTRO, encoding="utf-8") as f:
+            datos = json.load(f)
+    except Exception:
+        datos = []
+    corte = datetime.now(timezone.utc) - timedelta(hours=24)
+    return [t for t in datos if datetime.fromisoformat(t) > corte]
+
+
+def guardar_registro(registro):
+    with open(REGISTRO, "w", encoding="utf-8") as f:
+        json.dump(registro, f, indent=1)
 
 
 # ---------- git ----------
@@ -134,16 +238,6 @@ def chequear(r):
     return r.json()
 
 
-def armar_caption(nota):
-    tag = re.sub(r"\W", "", nota["categoria"])
-    txt = (f"{nota['titulo']}\n\n"
-           "Nota completa en redaccionmendoza.com.ar (link en la bio)\n\n"
-           "#Mendoza #Noticias #RedaccionMendoza")
-    if tag:
-        txt += f" #{tag}"
-    return txt[:2200]
-
-
 def esperar_url(url):
     for _ in range(12):
         r = requests.get(url, headers=UA, timeout=20)
@@ -168,42 +262,39 @@ def publicar_ig(url, caption):
         "creation_id": c, "access_token": IG_TOKEN}))["id"]
 
 
-def renovar_token():
-    """Una vez por día extiende la vida del token (no imprime el token en el log)."""
-    if datetime.utcnow().hour != 3 or IG_HOST != "graph.instagram.com":
-        return
-    try:
-        r = requests.get("https://graph.instagram.com/refresh_access_token", timeout=30,
-                         params={"grant_type": "ig_refresh_token", "access_token": IG_TOKEN})
-        print("Renovación del token: código", r.status_code, "- vence en (s):",
-              r.json().get("expires_in"))
-    except Exception as e:
-        print("No se pudo renovar el token:", e)
-
-
 # ---------- principal ----------
 def main():
     if not IG_USER_ID or not IG_TOKEN:
         raise SystemExit("Faltan los secretos IG_USER_ID e IG_TOKEN en el repositorio.")
-    renovar_token()
+
     notas = leer_feed()
     vistas, primera_vez = cargar_estado()
-    guids_feed = [n["guid"] for n in notas]
+    registro = cargar_registro()
 
     if primera_vez:
         # se marcan todas como vistas y solo se publica la más reciente, de prueba
-        vistas = guids_feed[1:]
-        nuevas = notas[:1]
+        vistas = [n["guid"] for n in notas[1:]]
+        pendientes = notas[:1]
     else:
-        nuevas = [n for n in notas if n["guid"] not in vistas]
-        # solo las más recientes; las demás se descartan para no publicar noticias viejas
-        for n in nuevas[MAX_POR_EJECUCION:]:
-            vistas.append(n["guid"])
-        nuevas = nuevas[:MAX_POR_EJECUCION]
+        ahora = datetime.now(timezone.utc)
+        pendientes = []
+        for n in notas:
+            if n["guid"] in vistas:
+                continue
+            if ahora - n["fecha"] > timedelta(hours=HORAS_MAX_ANTIGUEDAD):
+                vistas.append(n["guid"])        # demasiado vieja: no se publica
+                continue
+            pendientes.append(n)
+        pendientes.reverse()                    # de la más vieja a la más nueva
+
+    cupo = max(0, min(MAX_POR_EJECUCION, MAX_POR_DIA - len(registro)))
+    if len(pendientes) > cupo:
+        print(f"Hay {len(pendientes)} notas pendientes; se publican {cupo} ahora y el resto en las próximas corridas.")
+    nuevas = pendientes[:cupo]
 
     limpiar_viejas()
     listas = []
-    for n in reversed(nuevas):  # de la más vieja a la más nueva
+    for n in nuevas:
         try:
             listas.append((n, generar_placa(n)))
         except Exception as e:
@@ -218,10 +309,12 @@ def main():
             pid = publicar_ig(url, armar_caption(n))
             print("Publicada:", n["titulo"], pid)
             vistas.append(n["guid"])
+            registro.append(datetime.now(timezone.utc).isoformat())
         except Exception as e:
             print("Falló la publicación de", n["titulo"], "->", e)
 
     guardar_estado(vistas)
+    guardar_registro(registro)
     subir("Actualizar estado")
 
 
