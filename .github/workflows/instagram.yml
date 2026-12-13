@@ -2,7 +2,7 @@ name: Publicar en Instagram
 
 on:
   schedule:
-    - cron: "*/20 * * * *"
+    - cron: "*/20 11-23,0-2 * * *"
   workflow_dispatch:
 
 permissions:
