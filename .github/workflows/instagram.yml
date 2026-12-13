@@ -1,8 +1,9 @@
 name: Publicar en Instagram
-
 on:
   schedule:
-    - cron: "*/20 8-23 * * *"
+    - cron: "*/25 8-13 * * *"
+      timezone: "America/Argentina/Mendoza"
+    - cron: "*/25 17-21 * * *"
       timezone: "America/Argentina/Mendoza"
   workflow_dispatch:
 
