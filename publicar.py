@@ -39,28 +39,47 @@ def parsear_fecha(txt):
 
 
 def leer_feed():
-    r = requests.get(FEED, headers=UA, timeout=30)
-    r.raise_for_status()
-    root = ET.fromstring(r.content)
-    notas = []
-    for it in root.iter("item"):
-        contenido = it.findtext("c:encoded", default="", namespaces=NS)
-        descripcion = it.findtext("description") or ""
-        enc = it.find("enclosure")
-        img = enc.get("url") if enc is not None else None
-        if not img:
-            m = re.search(r'<img[^>]+src="([^"]+)"', contenido)
-            img = m.group(1) if m else None
-        notas.append({
-            "titulo": (it.findtext("title") or "").strip(),
-            "categoria": (it.findtext("category") or "").strip(),
-            "guid": (it.findtext("guid") or it.findtext("link") or "").strip(),
-            "fecha": parsear_fecha(it.findtext("pubDate") or ""),
-            "imagen": img,
-            "parrafos": extraer_parrafos(contenido, descripcion),
-        })
-    return notas  # la más nueva primero
+    ultimo_error = None
 
+    for intento in range(3):
+        try:
+            r = requests.get(FEED, headers=UA, timeout=30)
+            print("RSS HTTP:", r.status_code)
+            r.raise_for_status()
+
+            root = ET.fromstring(r.content)
+            notas = []
+
+            for it in root.iter("item"):
+                contenido = it.findtext("c:encoded", default="", namespaces=NS)
+                descripcion = it.findtext("description") or ""
+                enc = it.find("enclosure")
+                img = enc.get("url") if enc is not None else None
+
+                if not img:
+                    m = re.search(r'<img[^>]+src="([^"]+)"', contenido)
+                    img = m.group(1) if m else None
+
+                notas.append({
+                    "titulo": (it.findtext("title") or "").strip(),
+                    "categoria": (it.findtext("category") or "").strip(),
+                    "guid": (it.findtext("guid") or it.findtext("link") or "").strip(),
+                    "fecha": parsear_fecha(it.findtext("pubDate") or ""),
+                    "imagen": img,
+                    "parrafos": extraer_parrafos(contenido, descripcion),
+                })
+
+            print("Noticias encontradas:", len(notas))
+            return notas
+
+        except Exception as e:
+            ultimo_error = e
+            print(f"Error al leer RSS (intento {intento + 1}/3): {e}")
+
+            if intento < 2:
+                time.sleep(10)
+
+    raise RuntimeError(f"No se pudo leer el RSS después de 3 intentos: {ultimo_error}")
 
 # ---------- texto de la nota ----------
 RE_FECHA = re.compile(r"^(Por .{3,60}?\s+)?\d{1,2} de \w+( de)? \d{4}\s*[–—-]\s*\d{1,2}[:.]\d{2}$")
