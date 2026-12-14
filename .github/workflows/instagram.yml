@@ -2,7 +2,7 @@ name: Publicar en Instagram
 
 on:
   schedule:
-    - cron: "*/25 8-13 * * *"
+    - cron: "*/30 7-13 * * *"
       timezone: "America/Argentina/Mendoza"
     - cron: "*/25 17-21 * * *"
       timezone: "America/Argentina/Mendoza"
