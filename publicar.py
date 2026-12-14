@@ -1,5 +1,5 @@
 """Lee el feed de Redacción Mendoza, genera una placa por nota nueva y la publica en Instagram."""
-import os, re, json, time, html, hashlib, subprocess
+import os, re, json, time, html, hashlib, subprocess, unicodedata, unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -18,14 +18,16 @@ BRANCH = os.environ.get("GITHUB_REF_NAME", "main")
 MAX_POR_EJECUCION = int(os.environ.get("MAX_POR_EJECUCION", "4"))   # notas por corrida
 MAX_POR_DIA = int(os.environ.get("MAX_POR_DIA", "95"))              # Instagram permite 100 por 24 h
 HORAS_MAX_ANTIGUEDAD = int(os.environ.get("HORAS_MAX_ANTIGUEDAD", "24"))
+PRIORIDAD = [c.strip() for c in os.environ.get("PRIORIDAD", "Mendoza").split(",") if c.strip()]  # categorías que salen primero
 LIMITE_TEXTO = int(os.environ.get("LIMITE_TEXTO", "1800"))          # caracteres de la nota en el epígrafe
+CATEGORIAS_PRIORITARIAS = os.environ.get("CATEGORIAS_PRIORITARIAS", "Mendoza")  # separadas por coma
 IG_HOST = os.environ.get("IG_HOST", "graph.facebook.com")
 GRAPH = f"https://{IG_HOST}/v26.0"
 ESTADO = "publicadas.json"
 REGISTRO = "publicaciones.json"
 CARPETA = "imagenes"
 DIAS_A_GUARDAR = 3
-UA = {"User-Agent": "Mozilla/5.0 (compatible; RedaccionMendozaBot/1.0)"} 
+UA = {"User-Agent": "Mozilla/5.0 (compatible; RedaccionMendozaBot/1.0)"}
 NS = {"c": "http://purl.org/rss/1.0/modules/content/"}
 
 
@@ -38,48 +40,54 @@ def parsear_fecha(txt):
         return datetime.now(timezone.utc)
 
 
+def normalizar(txt):
+    txt = unicodedata.normalize("NFD", txt.strip().lower())
+    return "".join(c for c in txt if unicodedata.category(c) != "Mn")
+
+
+PRIORIDAD = {normalizar(c) for c in CATEGORIAS_PRIORITARIAS.split(",") if c.strip()}
+
+
+def es_prioritaria(nota):
+    return any(normalizar(c) in PRIORIDAD for c in nota["categorias"])
+
+
 def leer_feed():
-    ultimo_error = None
+    r = requests.get(FEED, headers=UA, timeout=30)
+    r.raise_for_status()
+    root = ET.fromstring(r.content)
+    notas = []
+    for it in root.iter("item"):
+        contenido = it.findtext("c:encoded", default="", namespaces=NS)
+        descripcion = it.findtext("description") or ""
+        enc = it.find("enclosure")
+        img = enc.get("url") if enc is not None else None
+        if not img:
+            m = re.search(r'<img[^>]+src="([^"]+)"', contenido)
+            img = m.group(1) if m else None
+        notas.append({
+            "titulo": (it.findtext("title") or "").strip(),
+            "categoria": (it.findtext("category") or "").strip(),
+            "categorias": [(c.text or "").strip() for c in it.findall("category")],
+            "categorias": [(c.text or "").strip() for c in it.findall("category")],
+            "guid": (it.findtext("guid") or it.findtext("link") or "").strip(),
+            "fecha": parsear_fecha(it.findtext("pubDate") or ""),
+            "imagen": img,
+            "parrafos": extraer_parrafos(contenido, descripcion),
+        })
+    return notas  # la más nueva primero
 
-    for intento in range(3):
-        try:
-            r = requests.get(FEED, headers=UA, timeout=30)
-            print("RSS HTTP:", r.status_code)
-            r.raise_for_status()
 
-            root = ET.fromstring(r.content)
-            notas = []
+# ---------- prioridad por categoría ----------
+def _norm(txt):
+    txt = unicodedata.normalize("NFD", txt.lower())
+    return "".join(c for c in txt if unicodedata.category(c) != "Mn").strip()
 
-            for it in root.iter("item"):
-                contenido = it.findtext("c:encoded", default="", namespaces=NS)
-                descripcion = it.findtext("description") or ""
-                enc = it.find("enclosure")
-                img = enc.get("url") if enc is not None else None
 
-                if not img:
-                    m = re.search(r'<img[^>]+src="([^"]+)"', contenido)
-                    img = m.group(1) if m else None
+def es_prioritaria(nota):
+    prioridad = {_norm(c) for c in PRIORIDAD}
+    return any(_norm(c) in prioridad for c in nota.get("categorias", []))
 
-                notas.append({
-                    "titulo": (it.findtext("title") or "").strip(),
-                    "categoria": (it.findtext("category") or "").strip(),
-                    "guid": (it.findtext("guid") or it.findtext("link") or "").strip(),
-                    "fecha": parsear_fecha(it.findtext("pubDate") or ""),
-                    "imagen": img,
-                    "parrafos": extraer_parrafos(contenido, descripcion),
-                })
-
-            print("Noticias encontradas:", len(notas))
-            return notas
-
-        except Exception as e:
-            ultimo_error = e
-            print(f"Error al leer RSS (intento {intento + 1}/3): {e}")
-
-            if intento < 2:
-                time.sleep(10)
-
-    raise RuntimeError(f"No se pudo leer el RSS después de 3 intentos: {ultimo_error}")
 
 # ---------- texto de la nota ----------
 RE_FECHA = re.compile(r"^(Por .{3,60}?\s+)?\d{1,2} de \w+( de)? \d{4}\s*[–—-]\s*\d{1,2}[:.]\d{2}$")
@@ -304,7 +312,8 @@ def main():
                 vistas.append(n["guid"])        # demasiado vieja: no se publica
                 continue
             pendientes.append(n)
-        pendientes.reverse()                    # de la más vieja a la más nueva
+        # primero las categorías prioritarias; dentro de cada grupo, de la más vieja a la más nueva
+        pendientes.sort(key=lambda n: (not es_prioritaria(n), n["fecha"]))
 
     cupo = max(0, min(MAX_POR_EJECUCION, MAX_POR_DIA - len(registro)))
     if len(pendientes) > cupo:
