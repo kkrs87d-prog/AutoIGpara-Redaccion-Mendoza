@@ -16,6 +16,11 @@ concurrency:
 
 jobs:
   publicar:
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
