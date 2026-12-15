@@ -31,3 +31,4 @@ jobs:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           MAX_POR_EJECUCION: "4"
           LIMITE_TEXTO: "1800"
+          HORAS_MAX_ANTIGUEDAD: "1"
