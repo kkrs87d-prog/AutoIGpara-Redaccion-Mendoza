@@ -29,6 +29,6 @@ jobs:
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
-          MAX_POR_EJECUCION: "4"
+          MAX_POR_EJECUCION: "5"
           LIMITE_TEXTO: "1800"
-          HORAS_MAX_ANTIGUEDAD: "2"
+          HORAS_MAX_ANTIGUEDAD: "4"
