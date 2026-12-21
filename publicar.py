@@ -1,6 +1,7 @@
 """Lee el feed de Redacción Mendoza, genera una placa por nota nueva y la publica en Instagram."""
 import os, re, json, time, html, hashlib, subprocess, unicodedata, unicodedata
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
@@ -174,14 +175,15 @@ def guardar_estado(vistas):
 
 
 def cargar_registro():
-    """Marcas de tiempo de las publicaciones de las últimas 24 horas."""
+    """Marcas de tiempo de las publicaciones de HOY (desde las 00:00 de Argentina)."""
     try:
         with open(REGISTRO, encoding="utf-8") as f:
             datos = json.load(f)
     except Exception:
         datos = []
-    corte = datetime.now(timezone.utc) - timedelta(hours=24)
-    return [t for t in datos if datetime.fromisoformat(t) > corte]
+    zona = ZoneInfo("America/Argentina/Mendoza")
+    inicio_dia = datetime.now(zona).replace(hour=0, minute=0, second=0, microsecond=0)
+    return [t for t in datos if datetime.fromisoformat(t) >= inicio_dia]
 
 
 def guardar_registro(registro):
